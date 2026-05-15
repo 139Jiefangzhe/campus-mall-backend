@@ -1,0 +1,36 @@
+FROM node:20-alpine AS production
+
+LABEL maintainer="Campus Mall Team"
+LABEL description="校园商城 - 基于Vendure的校园电商平台"
+LABEL version="1.0.0"
+
+ENV NODE_ENV=production
+ENV TZ=Asia/Shanghai
+
+RUN sed -i 's#https://dl-cdn.alpinelinux.org/alpine#https://mirrors.aliyun.com/alpine#g' /etc/apk/repositories \
+    && apk add --no-cache curl ca-certificates tzdata \
+    && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+    && echo "Asia/Shanghai" > /etc/timezone \
+    && apk del tzdata
+
+RUN addgroup -g 1001 -S campus-mall \
+    && adduser -S campus-mall -u 1001 -G campus-mall
+
+WORKDIR /app
+
+RUN mkdir -p /app/static/assets /app/logs \
+    && chown -R campus-mall:campus-mall /app
+
+COPY --chown=campus-mall:campus-mall node_modules ./node_modules
+COPY --chown=campus-mall:campus-mall dist ./dist
+COPY --chown=campus-mall:campus-mall static ./static
+COPY --chown=campus-mall:campus-mall package.json ./
+
+EXPOSE 3000 3001
+
+USER campus-mall
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+    CMD curl -f http://localhost:3000/health || exit 1
+
+CMD ["node", "dist/index.js"]

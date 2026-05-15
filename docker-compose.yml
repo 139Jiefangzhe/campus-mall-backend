@@ -1,0 +1,205 @@
+# ============================================================================
+# 模块名: Docker Compose 编排文件
+# 作者: Campus Mall Team
+# 创建日期: 2024-01-15
+# 描述: 校园商城Docker编排配置，包含PostgreSQL、Redis、MinIO和应用服务
+# 使用方法: docker-compose up -d
+# ============================================================================
+
+services:
+  # ===== PostgreSQL 数据库 =====
+  postgres:
+    image: postgres:15-alpine
+    container_name: campus-mall-postgres
+    restart: unless-stopped
+    environment:
+      # 数据库名称
+      POSTGRES_DB: ${DB_NAME:-campus_mall}
+      # 数据库用户
+      POSTGRES_USER: ${DB_USERNAME:-postgres}
+      # 数据库密码（生产环境请修改）
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      # 时区设置
+      TZ: Asia/Shanghai
+      PGTZ: Asia/Shanghai
+    ports:
+      []
+    volumes:
+      # 数据库数据持久化
+      - postgres_data:/var/lib/postgresql/data
+      # 初始化SQL脚本目录（可选）
+      - ./init-scripts:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # 健康检查：每10秒检查一次数据库是否可连接
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-postgres} -d ${DB_NAME:-campus_mall}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - campus-mall-network
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=768MB
+
+  # ===== Redis 缓存/队列 =====
+  redis:
+    image: redis:7-alpine
+    container_name: campus-mall-redis
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      []
+    volumes:
+      # Redis数据持久化
+      - redis_data:/data
+      # Redis配置文件（可选自定义配置）
+      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
+    # 启用AOF持久化
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - campus-mall-network
+
+  # ===== MinIO 对象存储 =====
+  minio:
+    image: minio/minio:latest
+    container_name: campus-mall-minio
+    restart: unless-stopped
+    environment:
+      # MinIO根用户（管理控制台登录用）
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+      TZ: Asia/Shanghai
+    ports:
+      []
+    volumes:
+      # MinIO数据持久化
+      - minio_data:/data
+    # 启动MinIO服务器并启用控制台
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 30s
+    networks:
+      - campus-mall-network
+
+  # ===== Vendure 应用服务 =====
+  vendure:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+      # 多阶段构建参数
+      args:
+        NODE_ENV: ${NODE_ENV:-production}
+    container_name: campus-mall-app
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=${NODE_ENV:-production}
+      # 数据库连接
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=${DB_NAME:-campus_mall}
+      - DB_USERNAME=${DB_USERNAME:-postgres}
+      - DB_PASSWORD=${DB_PASSWORD:-postgres}
+      - DB_SCHEMA=public
+      # Redis连接
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      # MinIO连接
+      - MINIO_ENDPOINT=minio
+      - MINIO_PORT=9000
+      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
+      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin}
+      - MINIO_BUCKET=${MINIO_BUCKET:-campus-mall}
+      - MINIO_USE_SSL=false
+      # Vendure核心配置
+      - API_PORT=3000
+      - ADMIN_API_PORT=3001
+      - COOKIE_SECRET=${COOKIE_SECRET}
+      - SUPERADMIN_USERNAME=${SUPERADMIN_USERNAME:-admin}
+      - SUPERADMIN_PASSWORD=${SUPERADMIN_PASSWORD:-admin123}
+      - JWT_SECRET=${JWT_SECRET}
+      - JWT_TOKEN_EXPIRES_IN=${JWT_TOKEN_EXPIRES_IN:-7d}
+      # 微信小程序
+      - WECHAT_MP_APPID=${WECHAT_MP_APPID}
+      - WECHAT_MP_SECRET=${WECHAT_MP_SECRET}
+      # 微信支付
+      - WECHAT_APPID=${WECHAT_APPID}
+      - WECHAT_MCH_ID=${WECHAT_MCH_ID}
+      - WECHAT_API_KEY=${WECHAT_API_KEY}
+      - WECHAT_API_V3_KEY=${WECHAT_API_V3_KEY}
+      - WECHAT_NOTIFY_URL=${WECHAT_NOTIFY_URL}
+      # GraphQL配置
+      - PLAYGROUND_ENABLED=${PLAYGROUND_ENABLED:-false}
+      - INTROSPECTION_ENABLED=${INTROSPECTION_ENABLED:-false}
+    ports:
+      # API服务端口
+      - "${API_PORT:-3000}:3000"
+    volumes:
+      # 静态资源目录（上传的文件）
+      - ./static/assets:/app/static/assets
+      # 日志目录
+      - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - campus-mall-network
+
+# ===== 持久化卷 =====
+volumes:
+  postgres_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/postgres
+
+  redis_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/redis
+
+  minio_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/minio
+
+# ===== 网络 =====
+networks:
+  campus-mall-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
